@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Taxi app: sign in</title>
+<style>
+:root{color-scheme:light dark}
+body{font:17px system-ui,sans-serif;max-width:400px;margin:auto;padding:20px}
+input,select,button{font:inherit;width:100%;box-sizing:border-box;padding:12px;margin:6px 0;border-radius:8px;border:1px solid #888}
+button{background:#ffc40c;color:#111;font-weight:700;border:0}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<h1>Taxi app</h1>
+<div id="auth">
+<input id="name" placeholder="Full name (new users)" maxlength="40">
+<input id="phone" type="tel" placeholder="Phone number, e.g. 0821234567">
+<input id="pass" type="password" placeholder="Password (6 or more)">
+<select id="role"><option value="rider">I am a rider</option><option value="driver">I am a driver</option></select>
+<button id="up">Create account</button>
+<button id="in">Sign in</button>
+</div>
+<div id="home" hidden><p id="hello"></p><button id="out">Sign out</button></div>
+<p id="msg" role="status"></p>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+// PASTE YOUR OWN SETTINGS FROM FIREBASE HERE
+const firebaseConfig = {
+  apiKey: "PASTE",
+  authDomain: "PASTE",
+  projectId: "PASTE",
+  appId: "PASTE"
+};
+firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth(), db = firebase.firestore();
+const $ = id => document.getElementById(id);
+const say = t => $("msg").textContent = t;
+let creating = false;
+
+function number() {
+  let n = $("phone").value.replace(/\D/g, "");
+  if (n.startsWith("0")) n = "27" + n.slice(1);
+  return n;
+}
+const login = () => number() + "@taxiapp.example";
+
+async function show(user) {
+  $("auth").hidden = !!user;
+  $("home").hidden = !user;
+  if (!user) return;
+  const p = (await db.collection("users").doc(user.uid).get()).data();
+  if (!p) { $("hello").textContent = "Your profile was not saved."; return; }
+  $("hello").textContent = "Hello " + p.name + ". " +
+    (p.role === "driver" && !p.approved ? "Your driver account is waiting for approval." : "You are signed in.");
+}
+
+$("up").onclick = async () => {
+  const name = $("name").value.trim();
+  if (name.length < 2 || number().length !== 11) return say("Enter your name and a 10-digit phone number.");
+  creating = true;
+  try {
+    const { user } = await auth.createUserWithEmailAndPassword(login(), $("pass").value);
+    await db.collection("users").doc(user.uid).set({
+      name, phone: number(), role: $("role").value, approved: false,
+      nameChangedAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    say("");
+    await show(user);
+  } catch (e) { say("Could not create account: " + e.message); }
+  creating = false;
+};
+$("in").onclick = () => auth.signInWithEmailAndPassword(login(), $("pass").value)
+  .then(() => say(""))
+  .catch(() => say("Wrong phone number or password."));
+$("out").onclick = () => auth.signOut();
+auth.onAuthStateChanged(u => { if (!creating) show(u).catch(e => say(e.message)); });
+</script>
+</body>
+</html>
