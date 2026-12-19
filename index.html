@@ -1,14 +1,18 @@
+
 <!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Taxi app: sign in</title>
+<title>Taxi app</title>
 <style>
 :root{color-scheme:light dark}
 body{font:17px system-ui,sans-serif;max-width:400px;margin:auto;padding:20px}
 input,select,button{font:inherit;width:100%;box-sizing:border-box;padding:12px;margin:6px 0;border-radius:8px;border:1px solid #888}
 button{background:#ffc40c;color:#111;font-weight:700;border:0}
+button.area{background:none;color:inherit;border:2px solid #888}
+button.area.sel{border-color:#ffc40c;background:#ffc40c33}
+button.cancel{background:none;color:inherit;border:1px solid #888}
 [hidden]{display:none}
 </style>
 </head>
@@ -22,7 +26,17 @@ button{background:#ffc40c;color:#111;font-weight:700;border:0}
 <button id="up">Create account</button>
 <button id="in">Sign in</button>
 </div>
-<div id="home" hidden><p id="hello"></p><button id="out">Sign out</button></div>
+<div id="home" hidden>
+<p id="hello"></p>
+<div id="rider" hidden>
+<p>Where do you want to go?</p>
+<div id="areas"></div>
+<button id="go" disabled>I'm ready to go</button>
+<p id="status"></p>
+<button id="cancel" class="cancel" hidden>Cancel request</button>
+</div>
+<button id="out">Sign out</button>
+</div>
 <p id="msg" role="status"></p>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
@@ -48,14 +62,104 @@ function number() {
 }
 const login = () => number() + "@taxiapp.example";
 
+// ----- rider -----
+const areas = ["Mall", "Station", "Hospital", "University"];
+let chosen = null, reqId = null, unsub = null, lastReq = null, timer = null, me = null;
+
+areas.forEach(a => {
+  const b = document.createElement("button");
+  b.className = "area"; b.textContent = a;
+  b.onclick = () => {
+    chosen = a;
+    document.querySelectorAll(".area").forEach(x => x.classList.remove("sel"));
+    b.classList.add("sel");
+    $("go").disabled = false;
+  };
+  $("areas").appendChild(b);
+});
+
+function watch(id) {
+  if (unsub) unsub();
+  reqId = id;
+  unsub = db.collection("requests").doc(id).onSnapshot(s => { lastReq = s.data(); drawRider(); });
+  if (timer) clearInterval(timer);
+  timer = setInterval(checkExpiry, 15000);
+}
+
+function drawRider() {
+  const r = lastReq;
+  const active = r && (r.status === "waiting" || r.status === "coming");
+  $("areas").hidden = !!active;
+  $("go").hidden = !!active;
+  $("cancel").hidden = !(r && r.status === "waiting");
+  if (!r) { $("status").textContent = ""; return; }
+  if (r.status === "waiting") $("status").textContent = "Waiting for a taxi going to " + r.area + "...";
+  else if (r.status === "coming") $("status").textContent = "A taxi is coming for you!";
+  else if (r.status === "done") $("status").textContent = "Trip finished. Thank you!";
+  else $("status").textContent = "Request ended.";
+}
+
+function checkExpiry() {
+  if (lastReq && lastReq.status === "waiting" && lastReq.createdAt &&
+      Date.now() - lastReq.createdAt.toMillis() > 15 * 60 * 1000) {
+    db.collection("requests").doc(reqId).update({ status: "cancelled" }).catch(() => {});
+  }
+}
+
+$("go").onclick = async () => {
+  if (!chosen) return;
+  $("go").disabled = true;
+  try {
+    const ref = await db.collection("requests").add({
+      riderId: auth.currentUser.uid,
+      riderName: me.name,
+      area: chosen,
+      status: "waiting",
+      createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    watch(ref.id);
+  } catch (e) { say("Could not send: " + e.message); $("go").disabled = false; }
+};
+
+$("cancel").onclick = () => {
+  db.collection("requests").doc(reqId).update({ status: "cancelled" }).catch(e => say(e.message));
+};
+
+async function resumeRider(uid) {
+  const q = await db.collection("requests").where("riderId", "==", uid)
+    .where("status", "in", ["waiting", "coming"]).get();
+  if (!q.empty) watch(q.docs[0].id);
+  else { lastReq = null; drawRider(); }
+}
+
+// ----- sign in -----
 async function show(user) {
   $("auth").hidden = !!user;
   $("home").hidden = !user;
-  if (!user) return;
+  if (!user) {
+    if (unsub) unsub();
+    if (timer) clearInterval(timer);
+    lastReq = null; reqId = null; chosen = null;
+    $("rider").hidden = true;
+    return;
+  }
   const p = (await db.collection("users").doc(user.uid).get()).data();
   if (!p) { $("hello").textContent = "Your profile was not saved."; return; }
-  $("hello").textContent = "Hello " + p.name + ". " +
-    (p.role === "driver" && !p.approved ? "Your driver account is waiting for approval." : "You are signed in.");
+  me = p;
+  if (p.role === "driver") {
+    $("rider").hidden = true;
+    $("hello").textContent = "Hello " + p.name + ". "  + (p.blocked ? "Your driver account is blocked." :
+       !p.approved ? "Your driver account is waiting for approval." :
+       "You are signed in. The driver map is coming next.");
+  } else if (p.role === "owner") {
+    $("rider").hidden = true;
+    $("hello").textContent = "Hello " + p.name + ". Please use the owner page.";
+  } else {
+    $("hello").textContent = "Hello " + p.name + ".";
+    $("rider").hidden = false;
+    $("go").disabled = true;
+    resumeRider(user.uid);
+  }
 }
 
 $("up").onclick = async () => {
